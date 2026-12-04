@@ -190,8 +190,16 @@ mod tests {
     fn test_response_object_matches_json_macro() {
         let cat = sonic_rs::json!(7);
         let items = vec![
-            Item { id: "a", category: Some(&cat), score: 0.125 },
-            Item { id: "b", category: None, score: -3.5 },
+            Item {
+                id: "a",
+                category: Some(&cat),
+                score: 0.125,
+            },
+            Item {
+                id: "b",
+                category: None,
+                score: -3.5,
+            },
         ];
         let expected = sonic_rs::to_vec(&sonic_rs::json!({
             "items": items.iter().map(|i| Item { id: i.id, category: i.category, score: i.score }).collect::<Vec<_>>(),
