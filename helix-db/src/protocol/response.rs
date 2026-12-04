@@ -20,24 +20,40 @@ impl IntoResponse for Response {
 /// A JSON object whose fields are serialized straight from their values,
 /// without first building an intermediate `sonic_rs::Value` tree.
 /// Built by [`response_object!`](crate::response_object).
-pub struct ResponseObject<F>(pub F);
+pub struct ResponseObject<F> {
+    pub fields: F,
+}
 
 pub trait ResponseFields {
-    const LEN: usize;
+    fn has_key(&self, key: &str) -> bool;
+    fn len(&self) -> usize;
     fn serialize_fields<M: serde::ser::SerializeMap>(&self, map: &mut M) -> Result<(), M::Error>;
 }
 
 impl ResponseFields for () {
-    const LEN: usize = 0;
+    fn has_key(&self, _: &str) -> bool {
+        false
+    }
+    fn len(&self) -> usize {
+        0
+    }
     fn serialize_fields<M: serde::ser::SerializeMap>(&self, _: &mut M) -> Result<(), M::Error> {
         Ok(())
     }
 }
 
+/// A repeated key keeps only its last value, as `json!` (which inserts into a map) does.
 impl<T: serde::Serialize, R: ResponseFields> ResponseFields for ((&'static str, T), R) {
-    const LEN: usize = 1 + R::LEN;
+    fn has_key(&self, key: &str) -> bool {
+        self.0.0 == key || self.1.has_key(key)
+    }
+    fn len(&self) -> usize {
+        usize::from(!self.1.has_key(self.0.0)) + self.1.len()
+    }
     fn serialize_fields<M: serde::ser::SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
-        map.serialize_entry(self.0.0, &self.0.1)?;
+        if !self.1.has_key(self.0.0) {
+            map.serialize_entry(self.0.0, &self.0.1)?;
+        }
         self.1.serialize_fields(map)
     }
 }
@@ -45,22 +61,24 @@ impl<T: serde::Serialize, R: ResponseFields> ResponseFields for ((&'static str, 
 impl<F: ResponseFields> serde::Serialize for ResponseObject<F> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut map = serializer.serialize_map(Some(F::LEN))?;
-        self.0.serialize_fields(&mut map)?;
+        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
+        self.fields.serialize_fields(&mut map)?;
         map.end()
     }
 }
 
-/// Same syntax and output as `sonic_rs::json!({ "key": value, ... })` for a
-/// top-level object, but serializes each value directly when the response is written.
+/// Same syntax as `sonic_rs::json!({ "key": value, ... })` for a top-level object,
+/// but each value is borrowed and serialized directly when the response is written.
 #[macro_export]
 macro_rules! response_object {
     ({ $($key:literal : $value:expr),* $(,)? }) => {
-        $crate::protocol::response::ResponseObject($crate::response_object!(@fields $(($key, $value)),*))
+        $crate::protocol::response::ResponseObject {
+            fields: $crate::response_object!(@fields $(($key, $value)),*),
+        }
     };
     (@fields) => { () };
     (@fields ($key:expr, $value:expr) $(, $rest:tt)*) => {
-        (($key, $value), $crate::response_object!(@fields $($rest),*))
+        (($key, &$value), $crate::response_object!(@fields $($rest),*))
     };
 }
 
@@ -236,5 +254,26 @@ mod tests {
     fn test_response_object_empty() {
         let resp = crate::response_object!({});
         assert_eq!(sonic_rs::to_string(&resp).unwrap(), "{}");
+    }
+
+    #[test]
+    fn test_response_object_borrows_values() {
+        let count = sonic_rs::json!(3);
+        let response = crate::response_object!({ "a": count, "b": count });
+        assert_eq!(sonic_rs::to_string(&response).unwrap(), r#"{"a":3,"b":3}"#);
+    }
+
+    #[test]
+    fn test_response_object_repeated_key_keeps_last_value() {
+        let response = crate::response_object!({ "user": 1, "other": 2, "user": "last" });
+        let out = sonic_rs::to_string(&response).unwrap();
+        assert_eq!(out, r#"{"other":2,"user":"last"}"#);
+        let expected =
+            sonic_rs::to_string(&sonic_rs::json!({ "user": 1, "other": 2, "user": "last" }))
+                .unwrap();
+        assert_eq!(
+            sonic_rs::from_str::<sonic_rs::Value>(&out).unwrap(),
+            sonic_rs::from_str::<sonic_rs::Value>(&expected).unwrap()
+        );
     }
 }
