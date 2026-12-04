@@ -47,10 +47,16 @@ impl<'arena> serde::Serialize for Node<'arena> {
         if serializer.is_human_readable() {
             // Include id for JSON serialization
             let mut buffer = [0u8; 36];
+            // A property with the same name wins, as it did when responses went through json!.
+            let shadowed = |key: &str| self.properties.as_ref().is_some_and(|p| p.get(key).is_some());
             let mut state = serializer.serialize_map(Some(3 + self.properties.as_ref().map(|p| p.len()).unwrap_or(0)))?;
             state.serialize_entry("id", uuid_str_from_buf(self.id, &mut buffer))?;
-            state.serialize_entry("label",    self.label)?;
-            state.serialize_entry("version", &self.version)?;
+            if !shadowed("label") {
+                state.serialize_entry("label",    self.label)?;
+            }
+            if !shadowed("version") {
+                state.serialize_entry("version", &self.version)?;
+            }
             if let Some(properties  ) = &self.properties {
                 for (key, value) in properties.iter() {
                     state.serialize_entry(key, value)?;
@@ -177,12 +183,22 @@ impl<'arena> serde::Serialize for Edge<'arena> {
         if serializer.is_human_readable() {
             // Include id for JSON serialization
             let mut buffer = [0u8; 36];
+            // A property with the same name wins, as it did when responses went through json!.
+            let shadowed = |key: &str| self.properties.as_ref().is_some_and(|p| p.get(key).is_some());
             let mut state = serializer.serialize_map(Some(5 + self.properties.as_ref().map(|p| p.len()).unwrap_or(0)))?;
             state.serialize_entry("id", uuid_str_from_buf(self.id, &mut buffer))?;
-            state.serialize_entry("label", self.label)?;
-            state.serialize_entry("version", &self.version)?;
-            state.serialize_entry("from_node", &self.from_node)?;
-            state.serialize_entry("to_node", &self.to_node)?;
+            if !shadowed("label") {
+                state.serialize_entry("label", self.label)?;
+            }
+            if !shadowed("version") {
+                state.serialize_entry("version", &self.version)?;
+            }
+            if !shadowed("from_node") {
+                state.serialize_entry("from_node", &self.from_node)?;
+            }
+            if !shadowed("to_node") {
+                state.serialize_entry("to_node", &self.to_node)?;
+            }
             if let Some(properties) = &self.properties {
                 for (key, value) in properties.iter() {
                     state.serialize_entry(key, value)?;
@@ -514,5 +530,24 @@ mod tests {
         assert_eq!(edge1, edge4);
         // Ordering only considers ID
         assert_eq!(edge1.cmp(&edge4), Ordering::Equal);
+    }
+
+    #[test]
+    fn test_node_json_property_shadows_metadata_key() {
+        let arena = Bump::new();
+        let props = ImmutablePropertiesMap::new(
+            1,
+            vec![("version", PropsValue::from(9u8))].into_iter(),
+            &arena,
+        );
+        let node = Node {
+            id: 1,
+            label: "User",
+            version: 1,
+            properties: Some(props),
+        };
+        let out = sonic_rs::to_string(&node).unwrap();
+        assert_eq!(out.matches("\"version\"").count(), 1);
+        assert!(out.ends_with(r#""version":9}"#));
     }
 }
