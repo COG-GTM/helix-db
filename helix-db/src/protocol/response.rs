@@ -17,6 +17,71 @@ impl IntoResponse for Response {
     }
 }
 
+/// A JSON object whose fields are serialized straight from their values,
+/// without first building an intermediate `sonic_rs::Value` tree.
+/// Built by [`response_object!`](crate::response_object).
+pub struct ResponseObject<F> {
+    pub fields: F,
+}
+
+pub trait ResponseFields {
+    fn has_key(&self, key: &str) -> bool;
+    fn len(&self) -> usize;
+    fn serialize_fields<M: serde::ser::SerializeMap>(&self, map: &mut M) -> Result<(), M::Error>;
+}
+
+impl ResponseFields for () {
+    fn has_key(&self, _: &str) -> bool {
+        false
+    }
+    fn len(&self) -> usize {
+        0
+    }
+    fn serialize_fields<M: serde::ser::SerializeMap>(&self, _: &mut M) -> Result<(), M::Error> {
+        Ok(())
+    }
+}
+
+/// A repeated key keeps only its last value, as `json!` (which inserts into a map) does.
+impl<T: serde::Serialize, R: ResponseFields> ResponseFields for ((&'static str, T), R) {
+    fn has_key(&self, key: &str) -> bool {
+        self.0.0 == key || self.1.has_key(key)
+    }
+    fn len(&self) -> usize {
+        usize::from(!self.1.has_key(self.0.0)) + self.1.len()
+    }
+    fn serialize_fields<M: serde::ser::SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        if !self.1.has_key(self.0.0) {
+            map.serialize_entry(self.0.0, &self.0.1)?;
+        }
+        self.1.serialize_fields(map)
+    }
+}
+
+impl<F: ResponseFields> serde::Serialize for ResponseObject<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.fields.len()))?;
+        self.fields.serialize_fields(&mut map)?;
+        map.end()
+    }
+}
+
+/// Same syntax as `sonic_rs::json!({ "key": value, ... })` for a top-level object,
+/// but each value is borrowed and serialized directly when the response is written.
+#[macro_export]
+macro_rules! response_object {
+    ({ $($key:literal : $value:expr),* $(,)? }) => {
+        $crate::protocol::response::ResponseObject {
+            fields: $crate::response_object!(@fields $(($key, $value)),*),
+        }
+    };
+    (@fields) => { () };
+    (@fields ($key:expr, $value:expr) $(, $rest:tt)*) => {
+        (($key, &$value), $crate::response_object!(@fields $($rest),*))
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +191,89 @@ mod tests {
         };
 
         assert_eq!(response.body, binary_data);
+    }
+
+    // ============================================================================
+    // response_object! Tests
+    // ============================================================================
+
+    #[derive(serde::Serialize)]
+    struct Item<'a> {
+        id: &'a str,
+        category: Option<&'a sonic_rs::Value>,
+        score: f64,
+    }
+
+    #[test]
+    fn test_response_object_matches_json_macro() {
+        let cat = sonic_rs::json!(7);
+        let items = vec![
+            Item {
+                id: "a",
+                category: Some(&cat),
+                score: 0.125,
+            },
+            Item {
+                id: "b",
+                category: None,
+                score: -3.5,
+            },
+        ];
+        let expected = sonic_rs::to_vec(&sonic_rs::json!({
+            "items": items.iter().map(|i| Item { id: i.id, category: i.category, score: i.score }).collect::<Vec<_>>(),
+            "count": items.len(),
+            "nested": sonic_rs::json!({"x": "y", "z": [1, 2]}),
+            "none": Option::<u8>::None
+        }))
+        .unwrap();
+        let actual = sonic_rs::to_vec(&crate::response_object!({
+            "items": items.iter().map(|i| Item { id: i.id, category: i.category, score: i.score }).collect::<Vec<_>>(),
+            "count": items.len(),
+            "nested": sonic_rs::json!({"x": "y", "z": [1, 2]}),
+            "none": Option::<u8>::None
+        }))
+        .unwrap();
+        // json! orders object keys arbitrarily; response_object! keeps declaration order.
+        let expected: sonic_rs::Value = sonic_rs::from_slice(&expected).unwrap();
+        let parsed: sonic_rs::Value = sonic_rs::from_slice(&actual).unwrap();
+        assert_eq!(parsed, expected);
+        let actual = String::from_utf8(actual).unwrap();
+        assert!(actual.starts_with(
+            r#"{"items":[{"id":"a","category":7,"score":0.125},{"id":"b","category":null,"score":-3.5}],"count":2,"nested":"#
+        ));
+        assert!(actual.ends_with(r#","none":null}"#));
+    }
+
+    #[test]
+    fn test_response_object_single_field_and_trailing_comma() {
+        let resp = crate::response_object!({ "item": "x", });
+        assert_eq!(sonic_rs::to_string(&resp).unwrap(), r#"{"item":"x"}"#);
+    }
+
+    #[test]
+    fn test_response_object_empty() {
+        let resp = crate::response_object!({});
+        assert_eq!(sonic_rs::to_string(&resp).unwrap(), "{}");
+    }
+
+    #[test]
+    fn test_response_object_borrows_values() {
+        let count = sonic_rs::json!(3);
+        let response = crate::response_object!({ "a": count, "b": count });
+        assert_eq!(sonic_rs::to_string(&response).unwrap(), r#"{"a":3,"b":3}"#);
+    }
+
+    #[test]
+    fn test_response_object_repeated_key_keeps_last_value() {
+        let response = crate::response_object!({ "user": 1, "other": 2, "user": "last" });
+        let out = sonic_rs::to_string(&response).unwrap();
+        assert_eq!(out, r#"{"other":2,"user":"last"}"#);
+        let expected =
+            sonic_rs::to_string(&sonic_rs::json!({ "user": 1, "other": 2, "user": "last" }))
+                .unwrap();
+        assert_eq!(
+            sonic_rs::from_str::<sonic_rs::Value>(&out).unwrap(),
+            sonic_rs::from_str::<sonic_rs::Value>(&expected).unwrap()
+        );
     }
 }
