@@ -49,7 +49,10 @@ impl<'arena> serde::Serialize for Node<'arena> {
             let mut buffer = [0u8; 36];
             // A property with the same name wins, as it did when responses went through json!.
             let shadowed = |key: &str| self.properties.as_ref().is_some_and(|p| p.get(key).is_some());
-            let mut state = serializer.serialize_map(Some(3 + self.properties.as_ref().map(|p| p.len()).unwrap_or(0)))?;
+            let mut state = serializer.serialize_map(Some(
+                1 + ["label", "version"].into_iter().filter(|k| !shadowed(k)).count()
+                    + self.properties.as_ref().map(|p| p.len()).unwrap_or(0),
+            ))?;
             state.serialize_entry("id", uuid_str_from_buf(self.id, &mut buffer))?;
             if !shadowed("label") {
                 state.serialize_entry("label",    self.label)?;
@@ -185,7 +188,10 @@ impl<'arena> serde::Serialize for Edge<'arena> {
             let mut buffer = [0u8; 36];
             // A property with the same name wins, as it did when responses went through json!.
             let shadowed = |key: &str| self.properties.as_ref().is_some_and(|p| p.get(key).is_some());
-            let mut state = serializer.serialize_map(Some(5 + self.properties.as_ref().map(|p| p.len()).unwrap_or(0)))?;
+            let mut state = serializer.serialize_map(Some(
+                1 + ["label", "version", "from_node", "to_node"].into_iter().filter(|k| !shadowed(k)).count()
+                    + self.properties.as_ref().map(|p| p.len()).unwrap_or(0),
+            ))?;
             state.serialize_entry("id", uuid_str_from_buf(self.id, &mut buffer))?;
             if !shadowed("label") {
                 state.serialize_entry("label", self.label)?;

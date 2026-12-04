@@ -42,14 +42,32 @@ impl<'arena> Serialize for VectorWithoutData<'arena> {
         if serializer.is_human_readable() {
             // Include id for JSON serialization
             let mut buffer = [0u8; 36];
+            // A property with the same name wins, as it did when responses went through json!.
+            let shadowed = |key: &str| {
+                self.properties
+                    .as_ref()
+                    .is_some_and(|p| p.get(key).is_some())
+            };
             let mut state = serializer.serialize_map(Some(
-                6 + self.properties.as_ref().map(|p| p.len()).unwrap_or(0),
+                1 + ["label", "version", "deleted", "level"]
+                    .into_iter()
+                    .filter(|k| !shadowed(k))
+                    .count()
+                    + self.properties.as_ref().map(|p| p.len()).unwrap_or(0),
             ))?;
             state.serialize_entry("id", uuid_str_from_buf(self.id, &mut buffer))?;
-            state.serialize_entry("label", self.label)?;
-            state.serialize_entry("version", &self.version)?;
-            state.serialize_entry("deleted", &self.deleted)?;
-            state.serialize_entry("level", &self.level)?;
+            if !shadowed("label") {
+                state.serialize_entry("label", self.label)?;
+            }
+            if !shadowed("version") {
+                state.serialize_entry("version", &self.version)?;
+            }
+            if !shadowed("deleted") {
+                state.serialize_entry("deleted", &self.deleted)?;
+            }
+            if !shadowed("level") {
+                state.serialize_entry("level", &self.level)?;
+            }
             if let Some(properties) = &self.properties {
                 for (key, value) in properties.iter() {
                     state.serialize_entry(key, value)?;

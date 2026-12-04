@@ -57,7 +57,11 @@ impl<'arena> Serialize for HVector<'arena> {
                     .is_some_and(|p| p.get(key).is_some())
             };
             let mut state = serializer.serialize_map(Some(
-                5 + self.properties.as_ref().map(|p| p.len()).unwrap_or(0),
+                1 + ["label", "version", "deleted"]
+                    .into_iter()
+                    .filter(|k| !shadowed(k))
+                    .count()
+                    + self.properties.as_ref().map(|p| p.len()).unwrap_or(0),
             ))?;
             state.serialize_entry("id", uuid_str_from_buf(self.id, &mut buffer))?;
             if !shadowed("label") {
