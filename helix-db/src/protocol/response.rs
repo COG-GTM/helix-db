@@ -17,6 +17,53 @@ impl IntoResponse for Response {
     }
 }
 
+/// A JSON object whose fields are serialized straight from their values,
+/// without first building an intermediate `sonic_rs::Value` tree.
+/// Built by [`response_object!`](crate::response_object).
+pub struct ResponseObject<F>(pub F);
+
+pub trait ResponseFields {
+    const LEN: usize;
+    fn serialize_fields<M: serde::ser::SerializeMap>(&self, map: &mut M) -> Result<(), M::Error>;
+}
+
+impl ResponseFields for () {
+    const LEN: usize = 0;
+    fn serialize_fields<M: serde::ser::SerializeMap>(&self, _: &mut M) -> Result<(), M::Error> {
+        Ok(())
+    }
+}
+
+impl<T: serde::Serialize, R: ResponseFields> ResponseFields for ((&'static str, T), R) {
+    const LEN: usize = 1 + R::LEN;
+    fn serialize_fields<M: serde::ser::SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        map.serialize_entry(self.0.0, &self.0.1)?;
+        self.1.serialize_fields(map)
+    }
+}
+
+impl<F: ResponseFields> serde::Serialize for ResponseObject<F> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(F::LEN))?;
+        self.0.serialize_fields(&mut map)?;
+        map.end()
+    }
+}
+
+/// Same syntax and output as `sonic_rs::json!({ "key": value, ... })` for a
+/// top-level object, but serializes each value directly when the response is written.
+#[macro_export]
+macro_rules! response_object {
+    ({ $($key:literal : $value:expr),* $(,)? }) => {
+        $crate::protocol::response::ResponseObject($crate::response_object!(@fields $(($key, $value)),*))
+    };
+    (@fields) => { () };
+    (@fields ($key:expr, $value:expr) $(, $rest:tt)*) => {
+        (($key, $value), $crate::response_object!(@fields $($rest),*))
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +173,60 @@ mod tests {
         };
 
         assert_eq!(response.body, binary_data);
+    }
+
+    // ============================================================================
+    // response_object! Tests
+    // ============================================================================
+
+    #[derive(serde::Serialize)]
+    struct Item<'a> {
+        id: &'a str,
+        category: Option<&'a sonic_rs::Value>,
+        score: f64,
+    }
+
+    #[test]
+    fn test_response_object_matches_json_macro() {
+        let cat = sonic_rs::json!(7);
+        let items = vec![
+            Item { id: "a", category: Some(&cat), score: 0.125 },
+            Item { id: "b", category: None, score: -3.5 },
+        ];
+        let expected = sonic_rs::to_vec(&sonic_rs::json!({
+            "items": items.iter().map(|i| Item { id: i.id, category: i.category, score: i.score }).collect::<Vec<_>>(),
+            "count": items.len(),
+            "nested": sonic_rs::json!({"x": "y", "z": [1, 2]}),
+            "none": Option::<u8>::None
+        }))
+        .unwrap();
+        let actual = sonic_rs::to_vec(&crate::response_object!({
+            "items": items.iter().map(|i| Item { id: i.id, category: i.category, score: i.score }).collect::<Vec<_>>(),
+            "count": items.len(),
+            "nested": sonic_rs::json!({"x": "y", "z": [1, 2]}),
+            "none": Option::<u8>::None
+        }))
+        .unwrap();
+        // json! orders object keys arbitrarily; response_object! keeps declaration order.
+        let expected: sonic_rs::Value = sonic_rs::from_slice(&expected).unwrap();
+        let parsed: sonic_rs::Value = sonic_rs::from_slice(&actual).unwrap();
+        assert_eq!(parsed, expected);
+        let actual = String::from_utf8(actual).unwrap();
+        assert!(actual.starts_with(
+            r#"{"items":[{"id":"a","category":7,"score":0.125},{"id":"b","category":null,"score":-3.5}],"count":2,"nested":"#
+        ));
+        assert!(actual.ends_with(r#","none":null}"#));
+    }
+
+    #[test]
+    fn test_response_object_single_field_and_trailing_comma() {
+        let resp = crate::response_object!({ "item": "x", });
+        assert_eq!(sonic_rs::to_string(&resp).unwrap(), r#"{"item":"x"}"#);
+    }
+
+    #[test]
+    fn test_response_object_empty() {
+        let resp = crate::response_object!({});
+        assert_eq!(sonic_rs::to_string(&resp).unwrap(), "{}");
     }
 }

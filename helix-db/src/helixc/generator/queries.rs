@@ -156,7 +156,7 @@ impl Query {
         // Generate return value
         if self.use_struct_returns && !self.return_structs.is_empty() {
             // New struct-based approach - map during response construction
-            write!(f, "let response = json!({{")?;
+            write!(f, "let response = helix_db::response_object!({{")?;
             for (i, struct_def) in self.return_structs.iter().enumerate() {
                 if i > 0 {
                     write!(f, ",")?;
@@ -741,7 +741,7 @@ impl Query {
             writeln!(f, "Ok(input.request.out_fmt.create_response(&response))")?;
         } else if !self.return_values.is_empty() {
             // Legacy json! macro approach
-            write!(f, "let response = json!({{")?;
+            write!(f, "let response = helix_db::response_object!({{")?;
             for (i, (field_name, ret_val)) in self.return_values.iter().enumerate() {
                 if i > 0 {
                     write!(f, ",")?;
@@ -879,7 +879,7 @@ impl Query {
         // Generate return value - same logic as regular handler
         if self.use_struct_returns && !self.return_structs.is_empty() {
             // New struct-based approach - map during response construction
-            write!(f, "let response = json!({{")?;
+            write!(f, "let response = helix_db::response_object!({{")?;
             for (i, struct_def) in self.return_structs.iter().enumerate() {
                 if i > 0 {
                     write!(f, ",")?;
@@ -1363,7 +1363,7 @@ impl Query {
             )?;
         } else if !self.return_values.is_empty() {
             // Legacy json! macro approach
-            write!(f, "let response = json!({{")?;
+            write!(f, "let response = helix_db::response_object!({{")?;
             for (i, (field_name, ret_val)) in self.return_values.iter().enumerate() {
                 if i > 0 {
                     write!(f, ",")?;

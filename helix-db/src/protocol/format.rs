@@ -52,7 +52,7 @@ impl Format {
 
     pub fn create_response<T: Serialize>(self, val: &T) -> Response {
         Response {
-            body: self.serialize(val).to_vec(),
+            body: self.serialize(val).into_owned(),
             fmt: self,
         }
     }
